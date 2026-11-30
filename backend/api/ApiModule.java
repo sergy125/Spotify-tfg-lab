@@ -4,6 +4,8 @@ import com.google.gson.Gson;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import database.MusicDatabase;
+import game.GameService;
+import game.GameException;
 import models.User;
 import spotify.SpotifyAuth;
 import statistics.UserStatistics;
@@ -12,9 +14,12 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,26 +28,48 @@ import java.util.concurrent.Executors;
 /** API de la app. SyncModule actualiza los datos por separado. */
 public class ApiModule {
     private final MusicDatabase database;
-    private final SpotifyAuth spotify = new SpotifyAuth();
+    private final GameService games;
+    private final SpotifyAuth spotify;
     private final Gson gson = new Gson();
     private final Map<String, PendingLogin> logins = new ConcurrentHashMap<>();
-    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private HttpServer server;
 
     public ApiModule(MusicDatabase database) {
+        this(database, new GameService(database));
+    }
+
+    public ApiModule(MusicDatabase database, SpotifyAuth spotify) {
+        this(database, new GameService(database), spotify);
+    }
+
+    public ApiModule(MusicDatabase database, GameService games) {
+        this(database, games, new SpotifyAuth());
+    }
+
+    ApiModule(MusicDatabase database, GameService games, SpotifyAuth spotify) {
         this.database = database;
+        this.games = games;
+        this.spotify = spotify;
     }
 
     public synchronized void run() throws IOException, SQLException {
         if (server != null) return;
         database.createAllTables();
+        String host = System.getenv().getOrDefault("API_HOST", "127.0.0.1");
         int port = Integer.parseInt(System.getenv().getOrDefault("API_PORT", "8888"));
-        HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        HttpServer http = HttpServer.create(new InetSocketAddress(host, port), 0);
         http.createContext("/", this::handle);
         http.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         http.start();
         server = http;
-        System.out.println("API iniciada en http://127.0.0.1:" + port);
+        System.out.println("API iniciada en " + http.getAddress());
+        var callback = spotify.getRedirectUri();
+        String baseUrl = callback.getScheme() + "://" + callback.getRawAuthority();
+        System.out.println("APIBaseURL para Xcode: " + baseUrl);
+        System.out.println("Redirect URI para Spotify: " + callback);
+        if ("http".equals(callback.getScheme())) {
+            System.out.println("La URL es local. Para usar el móvil con datos, configura SPOTIFY_REDIRECT_URI con el túnel HTTPS.");
+        }
     }
 
     private void handle(HttpExchange request) throws IOException {
@@ -56,14 +83,19 @@ public class ApiModule {
             } else if (path.equals("/auth/result") && method.equals("GET")) {
                 loginResult(request);
             } else if (path.equals("/session") && method.equals("GET")) {
-                Session session = authenticate(request);
-                if (session != null) send(request, 200, Map.of("userId", session.userId()));
+                String userId = authenticate(request);
+                if (userId != null) send(request, 200, Map.of("userId", userId));
             } else if (path.equals("/statistics") && method.equals("GET")) {
-                Session session = authenticate(request);
-                if (session != null) statistics(request, session.userId());
+                String userId = authenticate(request);
+                if (userId != null) statistics(request, userId);
+            } else if (path.startsWith("/games/")) {
+                String userId = authenticate(request);
+                if (userId != null) games(request, path, method, userId);
             } else {
                 send(request, 404, Map.of("error", "Ruta o método no disponible."));
             }
+        } catch (GameException failure) {
+            send(request, failure.status, Map.of("error", failure.getMessage()));
         } catch (IllegalArgumentException invalid) {
             send(request, 400, Map.of("error", "Parámetros no válidos."));
         } catch (InterruptedException interrupted) {
@@ -80,7 +112,6 @@ public class ApiModule {
 
     private void startLogin(HttpExchange request) throws IOException {
         logins.entrySet().removeIf(entry -> entry.getValue().expired());
-        sessions.entrySet().removeIf(entry -> entry.getValue().expired());
         String loginId = UUID.randomUUID().toString();
         String state = UUID.randomUUID().toString();
         logins.put(loginId, new PendingLogin(state));
@@ -119,7 +150,8 @@ public class ApiModule {
                 else database.createUser(user);
             }
             String token = UUID.randomUUID().toString();
-            sessions.put(token, new Session(user.getUserId(), Instant.now().plusSeconds(30L * 24 * 3600)));
+            long now = Instant.now().getEpochSecond();
+            database.saveSession(hashToken(token), user.getUserId(), now, now + 30L * 24 * 3600);
             login.token = token;
             login.status = "connected";
             send(request, 200, Map.of("message", "Spotify conectado. Ya puedes volver a la app."));
@@ -138,27 +170,68 @@ public class ApiModule {
         }
     }
 
-    private Session authenticate(HttpExchange request) throws IOException {
+    private String authenticate(HttpExchange request) throws IOException, SQLException {
         String authorization = request.getRequestHeaders().getFirst("Authorization");
-        String token = authorization != null && authorization.startsWith("Bearer ")
-                ? authorization.substring(7) : "";
-        Session session = sessions.get(token);
-        if (session == null || session.expired()) {
-            sessions.remove(token);
-            send(request, 401, Map.of("error", "Inicia sesión para continuar."));
-            return null;
+        String userId = null;
+        if (authorization != null && authorization.startsWith("Bearer ")) {
+            String token = authorization.substring(7);
+            userId = database.findSessionUser(hashToken(token), Instant.now().getEpochSecond()).orElse(null);
         }
-        return session;
+        if (userId == null) send(request, 401, Map.of("error", "Inicia sesión para continuar."));
+        return userId;
+    }
+
+    static String hashToken(String token) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     private void statistics(HttpExchange request, String userId) throws SQLException, IOException {
         UserStatistics statistics = new UserStatistics(userId, database);
         Map<String, Object> result = new HashMap<>();
+        result.put("musicStatistics", statistics.getMusicStatistics());
         result.put("history", statistics.getHistory());
-        result.put("topTracks", statistics.getTopTracks());
-        result.put("topArtists", statistics.getTopArtists());
+        result.put("topTracks", Map.of("shortTerm", statistics.getTopTracksShort(),
+                "mediumTerm", statistics.getTopTracksMedium(), "longTerm", statistics.getTopTracksLong()));
+        result.put("topArtists", Map.of("shortTerm", statistics.getTopArtistsShort(),
+                "mediumTerm", statistics.getTopArtistsMedium(), "longTerm", statistics.getTopArtistsLong()));
         result.put("closestTaylorSwiftEra", statistics.closestTaylorSwiftEra().orElse(null));
         send(request, 200, result);
+    }
+
+    private void games(HttpExchange request, String path, String method, String userId)
+            throws IOException, SQLException, InterruptedException {
+        Map<String, String> params = query(request);
+        if (path.equals("/games/artists") && method.equals("GET")) {
+            send(request, 200, Map.of("artists", games.artists(userId)));
+        } else if (path.equals("/games/history") && method.equals("POST")) {
+            send(request, 200, games.startHistory(userId));
+        } else if (path.equals("/games/artist") && method.equals("POST")) {
+            send(request, 200, games.startArtist(userId, required(params, "artist")));
+        } else if (path.equals("/games/current") && method.equals("GET")) {
+            send(request, 200, games.current(userId));
+        } else if (path.equals("/games/current") && method.equals("DELETE")) {
+            games.cancel(userId);
+            send(request, 200, Map.of("status", "cancelled"));
+        } else if (path.equals("/games/round/start") && method.equals("POST")) {
+            send(request, 200, games.startRound(userId, required(params, "gameId"),
+                    Integer.parseInt(required(params, "round"))));
+        } else if (path.equals("/games/answer") && method.equals("POST")) {
+            send(request, 200, games.answer(userId, required(params, "gameId"),
+                    Integer.parseInt(required(params, "round")), Integer.parseInt(required(params, "option"))));
+        } else {
+            send(request, 404, Map.of("error", "Ruta o método no disponible."));
+        }
+    }
+
+    private String required(Map<String, String> params, String name) {
+        String value = params.get(name);
+        if (value == null || value.isBlank()) throw new IllegalArgumentException();
+        return value;
     }
 
     private Map<String, String> query(HttpExchange request) {
@@ -194,7 +267,4 @@ public class ApiModule {
         boolean expired() { return !Instant.now().isBefore(expiresAt); }
     }
 
-    private record Session(String userId, Instant expiresAt) {
-        boolean expired() { return !Instant.now().isBefore(expiresAt); }
-    }
 }

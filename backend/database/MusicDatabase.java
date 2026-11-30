@@ -24,9 +24,8 @@ public class MusicDatabase {
 
     /** Supports running from either the repository root or backend. */
     public MusicDatabase() {
-        this(Files.isDirectory(Path.of("backend", "database"))
-                ? Path.of("backend", "database", "lab")
-                : Path.of("database", "lab"));
+        this(Path.of(System.getenv().getOrDefault("DB_PATH",
+                Files.isDirectory(Path.of("backend", "database")) ? "backend/database/lab" : "database/lab")));
     }
 
     public MusicDatabase(Path databasePath) {
@@ -58,6 +57,14 @@ public class MusicDatabase {
 
     public void createAllTables() throws SQLException {
         createUsersTable();
+        execute("""
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT NOT NULL PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES Users(user_id) ON DELETE CASCADE,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+                """);
         createSongsTable();
         createHistorialTable();
         createTopShortTable();
@@ -79,7 +86,32 @@ public class MusicDatabase {
     }
 
     public void deleteUsersTable() throws SQLException {
+        execute("DROP TABLE IF EXISTS sessions");
         execute("DROP TABLE IF EXISTS Users");
+    }
+
+    public void saveSession(String tokenHash, String userId, long createdAt, long expiresAt) throws SQLException {
+        try (Connection connection = connect();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")) {
+            statement.setString(1, tokenHash);
+            statement.setString(2, userId);
+            statement.setLong(3, createdAt);
+            statement.setLong(4, expiresAt);
+            statement.executeUpdate();
+        }
+    }
+
+    public Optional<String> findSessionUser(String tokenHash, long now) throws SQLException {
+        try (Connection connection = connect();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > ?")) {
+            statement.setString(1, tokenHash);
+            statement.setLong(2, now);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? Optional.of(result.getString("user_id")) : Optional.empty();
+            }
+        }
     }
 
     public void createUser(User user) throws SQLException {

@@ -2,8 +2,11 @@ package statistics;
 
 import database.MusicDatabase;
 import database.MusicDatabase.TopPeriod;
+import models.Artist;
+import models.Song;
 
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.Optional;
 
 public class UserStatistics {
@@ -35,8 +38,37 @@ public class UserStatistics {
         topArtists = newTopArtists;
     }
 
+    public MusicStatistics getMusicStatistics() {
+        return MusicStatistics.calculate(history.songsByPlayedAt(), topTracks);
+    }
+
     public Optional<String> closestTaylorSwiftEra() {
         return history.closestTaylorSwiftEra();
+    }
+
+    // Consultas directas de los tops cargados por refreshAll(), identificados por su posición en el mapa.
+    public HashMap<Integer, Song> getTopTracksShort() {
+        return topTracks.shortTerm();
+    }
+
+    public HashMap<Integer, Song> getTopTracksMedium() {
+        return topTracks.mediumTerm();
+    }
+
+    public HashMap<Integer, Song> getTopTracksLong() {
+        return topTracks.longTerm();
+    }
+
+    public HashMap<Integer, Artist> getTopArtistsShort() {
+        return topArtists.shortTerm();
+    }
+
+    public HashMap<Integer, Artist> getTopArtistsMedium() {
+        return topArtists.mediumTerm();
+    }
+
+    public HashMap<Integer, Artist> getTopArtistsLong() {
+        return topArtists.longTerm();
     }
 
     public ListeningHistoryStatistics getHistory() {

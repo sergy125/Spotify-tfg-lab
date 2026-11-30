@@ -7,6 +7,8 @@ import spotify.SpotifyAuth;
 import spotify.SpotifyClient;
 import spotify.SpotifyLogin;
 import statistics.UserStatistics;
+import game.HistoryGame;
+import game.ArtistGame;
 
 import java.io.IOException;
 import java.sql.SQLException;
@@ -101,10 +103,19 @@ public class BackendConsole {
             System.out.println("\n¿Qué tabla quieres actualizar para " + userId + "?");
             System.out.println("1. Historial\n2. top_short\n3. top_medium\n4. top_long"
                     + "\n5. Todas (historial, canciones y artistas)\n6. artist_top_short"
-                    + "\n7. artist_top_medium\n8. artist_top_long\n9. Statistics\n0. Volver a las cuentas");
+                    + "\n7. artist_top_medium\n8. artist_top_long\n9. Statistics"
+                    + "\n10. Juega sobre mi historial\n11. Juega con un artista reciente\n0. Volver a las cuentas");
             System.out.println("Songs se completa automáticamente con las canciones nuevas.");
-            int choice = readOption(9);
+            int choice = readOption(11);
             if (choice == 0) return;
+            if (choice == 10) {
+                new HistoryGame(database, input).play(userId);
+                continue;
+            }
+            if (choice == 11) {
+                new ArtistGame(database, input).play(userId);
+                continue;
+            }
             if (choice == 9) {
                 if (statistics == null) statistics = refreshStatistics(userId, null);
                 if (statistics != null) statisticsMenu(statistics);

@@ -5,16 +5,27 @@
 Desde `backend/`, con Java 21 o superior:
 
 ```sh
-javac -cp 'lib/*' -d /tmp/spotify-api-classes ApiMain.java api/*.java models/*.java database/*.java spotify/*.java statistics/*.java
+javac -cp 'lib/*' -d /tmp/spotify-api-classes ApiMain.java api/*.java models/*.java database/*.java spotify/*.java statistics/*.java game/*.java
 java --enable-native-access=ALL-UNNAMED -cp '/tmp/spotify-api-classes:lib/*' ApiMain
 ```
 
-`ApiMain` solo ejecuta `ApiModule.run()`. Configura `SPOTIFY_CLIENT_ID` y
-`SPOTIFY_CLIENT_SECRET`. La API escucha en `127.0.0.1:8888`, configurable con
-`API_PORT`. El callback indicado por `SPOTIFY_REDIRECT_URI` debe llegar a este
-mismo puerto, directamente o mediante el túnel HTTPS. No ejecutes a la vez el
-login del menú de consola en ese puerto. Para un móvil, utiliza el túnel HTTPS
-descrito más abajo, apuntando al puerto de la API.
+En el Mac, la API escucha en `127.0.0.1:8888` y usa `database/lab` al arrancarla
+desde `backend/`. Tailscale Funnel publica ese puerto en la dirección fija de
+[`api-url.txt`](api-url.txt). Al arrancar, la consola imprime la URL base para
+API TEST y el callback completo para registrar en Spotify. API TEST guarda la
+URL base en `APIBaseURL` de su `ApiTest-Info.plist`.
+
+| Variable | Valor por defecto en el Mac | Uso |
+| --- | --- | --- |
+| `API_HOST` | `127.0.0.1` | Dirección de escucha de Java. En Docker se puede usar `0.0.0.0`. |
+| `API_PORT` | `8888` | Puerto local al que apunta Funnel. |
+| `DB_PATH` | `database/lab` | Archivo SQLite compartido por `ApiMain` y `ServerMain`. |
+| `SPOTIFY_REDIRECT_URI` | URL de `api-url.txt` más `/callback` | Permite cambiar el callback para otro despliegue. |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Dirección de Ollama para `ServerMain`. |
+
+Arranca `ApiMain` con las credenciales de Spotify ya configuradas en IntelliJ.
+El login de consola usa el mismo puerto por defecto, así que ciérralo antes de
+arrancar la API.
 
 | Consulta | Resultado |
 | --- | --- |
@@ -27,9 +38,15 @@ descrito más abajo, apuntando al puerto de la API.
 Las dos últimas consultas requieren `Authorization: Bearer <token>`. La app
 debe guardar ese token de forma segura. Cada usuario tiene su sesión y el servidor
 atiende peticiones concurrentes. No se devuelven los tokens de Spotify.
-Los intentos y las sesiones se guardan en memoria. Las sesiones duran treinta días
-y se pierden al reiniciar la API, por lo que después hay que conectar de nuevo.
+Al arrancar, Java crea la tabla `sessions` en la base existente. Cada fila
+guarda la huella SHA-256 del token de la app, el usuario y las fechas de creación
+y caducidad en segundos Unix. Las sesiones duran treinta días y sobreviven a
+reinicios si se conserva SQLite. Los intentos de login se guardan en memoria.
 El `loginId` es secreto porque permite recoger el token de sesión.
+
+Los juegos de historial y artista también están disponibles en `/games/*`.
+Consulta las rutas, los campos JSON y el control de tiempo en
+[game/README.md](game/README.md#juegos-por-api-y-en-api-test-swiftui).
 
 Ejecuta Sync por separado para actualizar SQLite. Una cuenta nueva puede recibir
 estadísticas vacías hasta que Sync complete su primera actualización. Las consultas
@@ -217,4 +234,38 @@ Prueba completa de los tops de artistas, sin red:
 ```sh
 javac -cp '/tmp/spotify-backend-classes:lib/*' -d /tmp/spotify-backend-classes tests/ArtistTopsTest.java
 java --enable-native-access=ALL-UNNAMED -ea -cp '/tmp/spotify-backend-classes:lib/*' ArtistTopsTest
+```
+
+## Estadísticas musicales
+
+`GET /statistics` (con el mismo Bearer token) añade `musicStatistics`:
+`selectedSource` (`history` o `tops`), `selectionReason`, `selected`, `history`,
+`tops`, `recentValidPlays` y `recentUniqueSongs`. Ambas fuentes siempre están
+ disponibles para la app de pruebas; `selected` es la recomendada automáticamente.
+
+Cada resumen contiene `samples`, `uniqueSongs`, `soundProfile` (energía,
+bailabilidad, valencia, acústica e instrumentalidad, escala 0–1), `averageBpm`,
+`slowest`/`fastest` (hasta tres canciones), `saddest`/`happiest` (valencia mínima y
+máxima), `averageDurationMs`, `shortest`/`longest` y `genreStatus`.
+Los valores ausentes se omiten o son nulos; no se convierten en cero. Las medias
+excluyen valores inválidos de cada atributo. Los extremos no repiten canciones.
+
+El historial completo pondera por reproducción. Los tops combinan los tres
+periodos, con una sola entrada por ID y sin ponderar por posición. Se selecciona
+historial cuando en los últimos 30 días hay al menos 20 escuchas válidas de 5
+canciones distintas (con los cinco atributos del perfil, BPM y duración). Si no,
+se seleccionan tops. Este umbral solo elige la fuente; el resumen de historial
+incluye todas las escuchas guardadas. Si ambas fuentes están vacías, se devuelven
+listas vacías y medias ausentes.
+
+No se calcula concentración por género: actualmente ni Song ni Artist guardan
+ géneros. `genreStatus` lo indica explícitamente; requiere ampliar la importación.
+Las features pueden proceder de estimaciones IA (`Song.ai`); la valencia describe
+el carácter musical, no el ánimo del usuario.
+
+Prueba sin red desde `backend/`, tras compilar la API:
+
+```sh
+javac -cp '/tmp/spotify-statistics-classes:lib/*' -d /tmp/spotify-statistics-classes tests/statistics/MusicStatisticsTest.java
+java -ea -cp '/tmp/spotify-statistics-classes:lib/*' statistics.MusicStatisticsTest
 ```
