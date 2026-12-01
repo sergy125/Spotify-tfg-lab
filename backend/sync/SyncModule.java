@@ -1,8 +1,10 @@
 package sync;
 
 import audiofeatures.ReccoBeats;
+import com.google.gson.JsonParseException;
 import database.MusicDatabase;
 import models.Song;
+import spotify.SpotifyClient.RateLimitException;
 
 import java.io.IOException;
 import java.sql.SQLException;
@@ -34,6 +36,11 @@ public final class SyncModule {
     private final ReccoBeats reccoBeats = new ReccoBeats();
     private final Map<String, UserSchedule> users = new LinkedHashMap<>();
     private final Queue<String> songsToReview = new ArrayDeque<>();
+    private final Queue<String> songsWithoutImages = new ArrayDeque<>();
+    private long imageRetrySeconds = RETRY_DELAY.toSeconds();
+    private Instant nextImageScan = Instant.EPOCH;
+    private Instant nextImageRequest = Instant.EPOCH;
+    private int imageAccount;
     private Instant nextReview = Instant.EPOCH;
     private Thread worker;
 
@@ -115,7 +122,41 @@ public final class SyncModule {
             syncTops(topsUser, now);
             return true;
         }
-        return reviewNextSong(now);
+        return fillNextSongImage(currentUsers, now) || reviewNextSong(now);
+    }
+
+    private boolean fillNextSongImage(List<String> accounts, Instant now)
+            throws SQLException, InterruptedException {
+        if (accounts.isEmpty() || now.isBefore(nextImageRequest)) return false;
+        if (songsWithoutImages.isEmpty() && !now.isBefore(nextImageScan)) {
+            songsWithoutImages.addAll(database.listSongsWithoutImages());
+            nextImageScan = now.plus(DAILY_INTERVAL);
+        }
+        String songId = songsWithoutImages.poll();
+        if (songId == null) return false;
+        if (!songId.matches("[A-Za-z0-9]+")) return true;
+
+        // Una portada cada cinco segundos como máximo. Los tops y el historial tienen prioridad.
+        String userId = accounts.get(Math.floorMod(imageAccount++, accounts.size()));
+        try {
+            var song = database.getSong(songId);
+            if (song.isPresent() && (song.get().getImageUrl() == null || song.get().getImageUrl().isBlank())) {
+                userSync.syncSongImage(userId, songId);
+                imageRetrySeconds = RETRY_DELAY.toSeconds();
+            }
+            nextImageRequest = Instant.now().plusMillis(POLL_MILLIS);
+        } catch (RateLimitException limited) {
+            songsWithoutImages.add(songId);
+            long waitSeconds = Math.max(imageRetrySeconds, limited.retryAfterSeconds());
+            nextImageRequest = Instant.now().plusSeconds(waitSeconds);
+            imageRetrySeconds = Math.min(imageRetrySeconds * 2, Duration.ofHours(1).toSeconds());
+            LOG.log(System.Logger.Level.WARNING,
+                    "Spotify limitó las consultas de portadas (HTTP 429). Se reanudarán en " + waitSeconds + " s.");
+        } catch (IOException | SQLException | JsonParseException failure) {
+            nextImageRequest = Instant.now().plus(RETRY_DELAY);
+            LOG.log(System.Logger.Level.WARNING, "No se pudo recuperar una portada de Spotify", failure);
+        }
+        return true;
     }
 
     /**

@@ -95,7 +95,7 @@ public class SpotifyProcessor {
                 String name = getString(artist, "name");
                 if (id == null || id.isBlank() || name == null || name.isBlank() || !ids.add(id))
                     throw new IllegalArgumentException();
-                artists.add(new Artist(id, name, getString(artist, "href")));
+                artists.add(new Artist(id, name, getString(artist, "href"), imageUrl(artist)));
             }
             return artists;
         } catch (RuntimeException ex) {
@@ -114,6 +114,8 @@ public class SpotifyProcessor {
             Song song = unique.get(songId);
             if (song == null) song = database.getSong(songId).orElse(null);
 
+            JsonObject album = track.getAsJsonObject("album");
+            String imageUrl = imageUrl(album);
             if (song == null) {
                 StringBuilder artists = new StringBuilder();
                 for (JsonElement artist : track.getAsJsonArray("artists")) {
@@ -122,12 +124,14 @@ public class SpotifyProcessor {
                 }
 
                 song = new Song(songId, getString(track, "name"), artists.toString(),
-                        getString(track.getAsJsonObject("album"), "name"),
+                        getString(album, "name"),
                         getInteger(track, "duration_ms"), getInteger(track, "popularity"),
                         getString(track, "href"),
                         getString(track.getAsJsonObject("external_ids"), "isrc"));
-
-
+                song.setImageUrl(imageUrl);
+            } else if (imageUrl != null && !imageUrl.equals(song.getImageUrl())) {
+                database.updateSongImage(songId, imageUrl);
+                song.setImageUrl(imageUrl);
             }
             unique.put(songId, song);
             songs.add(song);
@@ -139,6 +143,26 @@ public class SpotifyProcessor {
             else if (pending.contains(song)) database.updateSong(song);
         }
         return songs;
+    }
+
+    public void fillSongImage(String songId, String json) throws SQLException {
+        if (JsonParser.parseString(json) instanceof JsonObject track
+                && track.get("album") instanceof JsonObject album) {
+            String url = imageUrl(album);
+            if (url != null) database.fillMissingSongImage(songId, url);
+        }
+    }
+
+    private String imageUrl(JsonObject item) {
+        if (item == null || !(item.get("images") instanceof JsonArray images)) return null;
+        // Spotify lista las imágenes de mayor a menor tamaño.
+        for (int i = images.size() - 1; i >= 0; i--) {
+            if (images.get(i) instanceof JsonObject image) {
+                String url = getString(image, "url");
+                if (url != null && !url.isBlank()) return url;
+            }
+        }
+        return null;
     }
 
     private String getString(JsonObject object, String field) {

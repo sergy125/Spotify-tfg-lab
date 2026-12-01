@@ -6,6 +6,15 @@ public class Song {
     private String nombre;
     private String artistas;
     private String album;
+    private String imageUrl;
+
+    public String getImageUrl() {
+        return imageUrl;
+    }
+
+    public void setImageUrl(String imageUrl) {
+        this.imageUrl = imageUrl;
+    }
     private Integer duracionMs;
     private Integer popularidad;
     private String href;

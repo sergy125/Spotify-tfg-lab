@@ -112,10 +112,7 @@ public class SpotifyAuth {
     }
 
     private String getUserId(String accessToken) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create("https://api.spotify.com/v1/me"))
-                .header("Authorization", "Bearer " + accessToken)
-                .timeout(Duration.ofSeconds(30)).GET().build();
-        JsonObject json = send(request);
+        JsonObject json = currentProfile(accessToken);
         try {
             String id = json.get("id").getAsString();
             if (id.isBlank()) throw new IllegalArgumentException();
@@ -123,6 +120,13 @@ public class SpotifyAuth {
         } catch (RuntimeException ex) {
             throw new IOException("Spotify no devolvió un identificador de usuario válido.");
         }
+    }
+
+    public JsonObject currentProfile(String accessToken) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("https://api.spotify.com/v1/me"))
+                .header("Authorization", "Bearer " + accessToken)
+                .timeout(Duration.ofSeconds(30)).GET().build();
+        return send(request);
     }
 
     private JsonObject send(HttpRequest request) throws IOException, InterruptedException {

@@ -38,6 +38,10 @@ final class UserSync {
         processor.addArtistTopLong(client.getArtistTopLong(), userId);
     }
 
+    void syncSongImage(String userId, String songId) throws IOException, SQLException, InterruptedException {
+        processor.fillSongImage(songId, clientFor(userId).getTrack(songId));
+    }
+
     private SpotifyClient clientFor(String userId) throws IOException, SQLException, InterruptedException {
         return new SpotifyClient(login.getValidUser(userId).getAccessToken());
     }

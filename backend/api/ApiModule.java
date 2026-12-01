@@ -1,6 +1,9 @@
 package api;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import database.MusicDatabase;
@@ -8,6 +11,7 @@ import game.GameService;
 import game.GameException;
 import models.User;
 import spotify.SpotifyAuth;
+import spotify.SpotifyLogin;
 import statistics.UserStatistics;
 
 import java.io.IOException;
@@ -85,6 +89,9 @@ public class ApiModule {
             } else if (path.equals("/session") && method.equals("GET")) {
                 String userId = authenticate(request);
                 if (userId != null) send(request, 200, Map.of("userId", userId));
+            } else if (path.equals("/profile") && method.equals("GET")) {
+                String userId = authenticate(request);
+                if (userId != null) profile(request, userId);
             } else if (path.equals("/statistics") && method.equals("GET")) {
                 String userId = authenticate(request);
                 if (userId != null) statistics(request, userId);
@@ -189,6 +196,27 @@ public class ApiModule {
             throw new IllegalStateException(impossible);
         }
     }
+
+    private void profile(HttpExchange request, String userId)
+            throws SQLException, IOException, InterruptedException {
+        var user = new SpotifyLogin(spotify, database).getValidUser(userId);
+        JsonObject profile = spotify.currentProfile(user.getAccessToken());
+        String imageUrl = null;
+        if (profile.get("images") instanceof JsonArray images) {
+            for (var entry : images) {
+                if (entry instanceof JsonObject image && image.get("url") instanceof JsonPrimitive url
+                        && url.isString() && url.getAsString().startsWith("https://")) {
+                    imageUrl = url.getAsString();
+                    break;
+                }
+            }
+        }
+        String displayName = profile.get("display_name") instanceof JsonPrimitive name && name.isString()
+                ? name.getAsString().strip() : null;
+        send(request, 200, new Profile(displayName, imageUrl));
+    }
+
+    private record Profile(String displayName, String imageUrl) { }
 
     private void statistics(HttpExchange request, String userId) throws SQLException, IOException {
         UserStatistics statistics = new UserStatistics(userId, database);

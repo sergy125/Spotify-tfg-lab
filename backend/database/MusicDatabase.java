@@ -173,13 +173,18 @@ public class MusicDatabase {
 
     public void createSongsTable() throws SQLException {
         execute("CREATE TABLE IF NOT EXISTS Songs (\"id\" TEXT PRIMARY KEY NOT NULL, \"nombre\" TEXT, \"artistas\" TEXT, \"album\" TEXT, \"duracionMs\" INTEGER, \"popularidad\" INTEGER, \"href\" TEXT, \"isrc\" TEXT, \"acousticness\" REAL, \"danceability\" REAL, \"energy\" REAL, \"instrumentalness\" REAL, \"key\" INTEGER, \"liveness\" REAL, \"loudness\" REAL, \"mode\" INTEGER, \"speechiness\" REAL, \"tempo\" REAL, \"valence\" REAL)");
-        // Migración compatible con la base lab existente.
+        addColumnIfMissing("Songs", "ai", "BOOLEAN NOT NULL DEFAULT 0 CHECK (ai IN (0, 1))");
+        addColumnIfMissing("Songs", "image_url", "TEXT");
+    }
+
+    private void addColumnIfMissing(String table, String column, String definition) throws SQLException {
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
-            boolean hasAi = false;
-            try (ResultSet columns = statement.executeQuery("PRAGMA table_info(Songs)")) {
-                while (columns.next()) if ("ai".equals(columns.getString("name"))) hasAi = true;
+            try (ResultSet columns = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
+                while (columns.next()) {
+                    if (column.equals(columns.getString("name"))) return;
+                }
             }
-            if (!hasAi) statement.execute("ALTER TABLE Songs ADD COLUMN ai BOOLEAN NOT NULL DEFAULT 0 CHECK (ai IN (0, 1))");
+            statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
         }
     }
 
@@ -215,6 +220,7 @@ public class MusicDatabase {
         execute("CREATE TABLE IF NOT EXISTS " + table + " (user_id TEXT NOT NULL, "
                 + "position INTEGER NOT NULL CHECK (position > 0), artist_id TEXT NOT NULL, "
                 + "nombre TEXT NOT NULL, href TEXT, PRIMARY KEY (user_id, position), UNIQUE (user_id, artist_id))");
+        addColumnIfMissing(table, "image_url", "TEXT");
     }
 
     public void replaceArtistTopShort(String userId, List<Artist> artists) throws SQLException {
@@ -235,7 +241,7 @@ public class MusicDatabase {
             connection.setAutoCommit(false);
             try (PreparedStatement delete = connection.prepareStatement("DELETE FROM " + table + " WHERE user_id = ?");
                  PreparedStatement insert = connection.prepareStatement("INSERT INTO " + table
-                         + " (user_id, position, artist_id, nombre, href) VALUES (?, ?, ?, ?, ?)")) {
+                         + " (user_id, position, artist_id, nombre, href, image_url) VALUES (?, ?, ?, ?, ?, ?)")) {
                 delete.setString(1, userId);
                 delete.executeUpdate();
                 for (int i = 0; i < artists.size(); i++) {
@@ -245,6 +251,7 @@ public class MusicDatabase {
                     insert.setString(3, artist.id());
                     insert.setString(4, artist.nombre());
                     insert.setString(5, artist.href());
+                    insert.setString(6, artist.imageUrl());
                     insert.addBatch();
                 }
                 insert.executeBatch();
@@ -258,7 +265,7 @@ public class MusicDatabase {
 
     public void createSong(Song song) throws SQLException {
         try (Connection connection = connect();
-             PreparedStatement statement = connection.prepareStatement("INSERT INTO Songs (\"id\", \"nombre\", \"artistas\", \"album\", \"duracionMs\", \"popularidad\", \"href\", \"isrc\", \"acousticness\", \"danceability\", \"energy\", \"instrumentalness\", \"key\", \"liveness\", \"loudness\", \"mode\", \"speechiness\", \"tempo\", \"valence\", ai) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+             PreparedStatement statement = connection.prepareStatement("INSERT INTO Songs (\"id\", \"nombre\", \"artistas\", \"album\", \"duracionMs\", \"popularidad\", \"href\", \"isrc\", \"acousticness\", \"danceability\", \"energy\", \"instrumentalness\", \"key\", \"liveness\", \"loudness\", \"mode\", \"speechiness\", \"tempo\", \"valence\", ai, image_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
             statement.setObject(1, song.getId());
             statement.setObject(2, song.getNombre());
             statement.setObject(3, song.getArtistas());
@@ -279,6 +286,7 @@ public class MusicDatabase {
             statement.setObject(18, song.getTempo());
             statement.setObject(19, song.getValence());
             statement.setBoolean(20, song.isAi());
+            statement.setString(21, song.getImageUrl());
             statement.executeUpdate();
         }
     }
@@ -313,6 +321,7 @@ public class MusicDatabase {
         Song song = new Song();
         song.setId(result.getString("id"));
         song.setAi(result.getBoolean("ai"));
+        song.setImageUrl(result.getString("image_url"));
         song.setNombre(result.getString("nombre"));
         song.setArtistas(result.getString("artistas"));
         song.setAlbum(result.getString("album"));
@@ -378,7 +387,7 @@ public class MusicDatabase {
 
     public HashMap<Integer, Artist> getTopArtists(String userId, TopPeriod period) throws SQLException {
         HashMap<Integer, Artist> artists = new HashMap<>();
-        String sql = "SELECT position, artist_id, nombre, href FROM artist_top_" + period.suffix
+        String sql = "SELECT position, artist_id, nombre, href, image_url FROM artist_top_" + period.suffix
                 + " WHERE user_id = ?";
         try (Connection connection = connect();
              PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -386,11 +395,40 @@ public class MusicDatabase {
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
                     artists.put(result.getInt("position"), new Artist(result.getString("artist_id"),
-                            result.getString("nombre"), result.getString("href")));
+                            result.getString("nombre"), result.getString("href"), result.getString("image_url")));
                 }
             }
         }
         return artists;
+    }
+
+    public List<String> listSongsWithoutImages() throws SQLException {
+        List<String> ids = new ArrayList<>();
+        try (Connection connection = connect();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT id FROM Songs WHERE image_url IS NULL OR image_url = '' ORDER BY id");
+             ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) ids.add(rows.getString("id"));
+        }
+        return ids;
+    }
+
+    public void fillMissingSongImage(String songId, String imageUrl) throws SQLException {
+        writeSongImage(songId, imageUrl, " AND (image_url IS NULL OR image_url = '')");
+    }
+
+    public void updateSongImage(String songId, String imageUrl) throws SQLException {
+        writeSongImage(songId, imageUrl, "");
+    }
+
+    private void writeSongImage(String songId, String imageUrl, String condition) throws SQLException {
+        try (Connection connection = connect();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE Songs SET image_url = ? WHERE id = ?" + condition)) {
+            statement.setString(1, imageUrl);
+            statement.setString(2, songId);
+            statement.executeUpdate();
+        }
     }
 
     public boolean updateSong(Song song) throws SQLException {

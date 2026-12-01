@@ -21,6 +21,10 @@ public class SpotifyClient {
                 .build();
     }
 
+    public String getTrack(String id) throws IOException, InterruptedException {
+        return get("/tracks/" + id);
+    }
+
     public String getHistory() throws IOException, InterruptedException {
         return get("/me/player/recently-played?limit=50");
     }
@@ -59,10 +63,32 @@ public class SpotifyClient {
                 .build();
 
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() == 429) {
+            long retryAfterSeconds = 0;
+            try {
+                retryAfterSeconds = response.headers().firstValueAsLong("Retry-After").orElse(0);
+            } catch (NumberFormatException ignored) {
+                // Si falta un plazo válido, el sincronizador calcula su propia espera.
+            }
+            throw new RateLimitException(retryAfterSeconds);
+        }
         if (response.statusCode() != 200) {
             throw new IOException("Spotify respondió HTTP " + response.statusCode()
                     + " al consultar " + endpoint + ".");
         }
         return response.body();
+    }
+
+    public static final class RateLimitException extends IOException {
+        private final long retryAfterSeconds;
+
+        private RateLimitException(long retryAfterSeconds) {
+            super("Spotify respondió HTTP 429.");
+            this.retryAfterSeconds = retryAfterSeconds;
+        }
+
+        public long retryAfterSeconds() {
+            return retryAfterSeconds;
+        }
     }
 }
